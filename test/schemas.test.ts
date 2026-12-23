@@ -148,3 +148,13 @@ describe('attendance schemas', () => {
     expect(distanceMeters(30.9, 75.85, 30.9, 75.8505)).toBeLessThan(60);
   });
 });
+
+describe('attendance address and filters', () => {
+  it('checks the position and the approval filter', async () => {
+    const { addressQuery, listAttendanceQuery } = await import('../src/modules/attendance/attendance.schemas.js');
+    expect(addressQuery.safeParse({ latitude: '30.9', longitude: '75.85' }).success).toBe(true);
+    expect(addressQuery.safeParse({ latitude: '300', longitude: '75' }).success).toBe(false);
+    expect(listAttendanceQuery.parse({ approval: 'Approved' }).approval).toBe('Approved');
+    expect(listAttendanceQuery.safeParse({ approval: 'Maybe' }).success).toBe(false);
+  });
+});

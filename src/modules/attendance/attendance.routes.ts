@@ -5,11 +5,12 @@ import { HttpError } from '../../middleware/error.js';
 import { Attendance } from '../../models/Attendance.js';
 import { Patient } from '../../models/Patient.js';
 import { User } from '../../models/User.js';
+import { reverseGeocode } from '../../services/geocode.js';
 import { checkLiveness, compareFaces, NoFaceError } from '../../services/luxand.js';
 import { dayKey, distanceMeters } from '../../utils/geo.js';
 import { idParams } from '../../utils/objectId.js';
 import { escapeRegex, pageResult } from '../../utils/pagination.js';
-import { listAttendanceQuery, livenessSchema, markSchema } from './attendance.schemas.js';
+import { addressQuery, listAttendanceQuery, livenessSchema, markSchema } from './attendance.schemas.js';
 
 export const attendanceRouter = Router();
 attendanceRouter.use(requireAuth);
@@ -23,6 +24,12 @@ const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** pl
 /** The limits the server applies, so the app can warn early (the server checks again on submit). */
 attendanceRouter.get('/rules', (_req, res) => {
   res.json({ radiusMeters: env.ATTENDANCE_RADIUS_METERS, minMatch: env.ATTENDANCE_MIN_MATCH, minLiveness: env.ATTENDANCE_MIN_LIVENESS });
+});
+
+/** The street address of a position, shown on the camera screen before the photo is taken. */
+attendanceRouter.get('/address', async (req, res) => {
+  const { latitude, longitude } = addressQuery.parse(req.query);
+  res.json({ address: await reverseGeocode(latitude, longitude) });
 });
 
 /** Is the face in this photo a live person? Used by the camera screen while it waits for a good frame. Nothing is saved. */
@@ -57,6 +64,7 @@ attendanceRouter.post('/', async (req, res) => {
     throw new HttpError(409, 'Attendance is already marked for this patient today');
   }
 
+  const addressLookup = reverseGeocode(body.latitude, body.longitude); // runs while the face checks run
   const distance = round(distanceMeters(body.latitude, body.longitude, patient.latitude, patient.longitude), 1);
   const record = {
     employee: employeeId,
@@ -69,7 +77,7 @@ attendanceRouter.post('/', async (req, res) => {
     selfie: body.image,
   };
   const reject = async (reason: string, extra: { similarity?: number | null; livenessScore?: number | null; live?: boolean | null } = {}) => {
-    await Attendance.create({ ...record, status: 'Rejected', reason, ...extra });
+    await Attendance.create({ ...record, address: await addressLookup, status: 'Rejected', reason, ...extra });
     throw new HttpError(422, reason);
   };
 
@@ -94,7 +102,7 @@ attendanceRouter.post('/', async (req, res) => {
   }
 
   try {
-    const saved = await Attendance.create({ ...record, status: 'Present', ...live });
+    const saved = await Attendance.create({ ...record, address: await addressLookup, status: 'Present', ...live });
     res.status(201).json({ id: saved.id, date, markedAt: saved.createdAt, similarity: match.similarity, distanceMeters: distance });
   } catch (e) {
     if ((e as { code?: number }).code === 11000) throw new HttpError(409, 'Attendance is already marked for this patient today');
@@ -107,24 +115,27 @@ attendanceRouter.post('/', async (req, res) => {
 const populated = [
   { path: 'employee', select: 'name email' },
   { path: 'patient', select: 'patientId fullName city' },
+  { path: 'approvedBy', select: 'name' },
 ] as const;
 
-type Populated = { id: string; employee: { id: string; name: string; email: string } | null; patient: { id: string; patientId: string; fullName: string; city: string } | null };
+type Populated = { id: string; approvedBy: { name: string } | null; employee: { id: string; name: string; email: string } | null; patient: { id: string; patientId: string; fullName: string; city: string } | null };
 
 const shape = (doc: { toJSON: () => Record<string, unknown> }) => {
   const json = doc.toJSON() as Record<string, unknown> & Populated;
-  const { employee, patient } = json;
+  const { employee, patient, approvedBy } = json;
   return {
     ...json,
+    approvedBy: approvedBy ? { name: approvedBy.name } : null,
     employee: employee ? { id: String(employee.id ?? ''), name: employee.name, email: employee.email } : null,
     patient: patient ? { id: String(patient.id ?? ''), patientId: patient.patientId, fullName: patient.fullName, city: patient.city } : null,
   };
 };
 
 attendanceRouter.get('/', requirePermission('attendance', 'view'), async (req, res) => {
-  const { page, limit, search, status, from, to, employee, patient } = listAttendanceQuery.parse(req.query);
+  const { page, limit, search, status, approval, from, to, employee, patient } = listAttendanceQuery.parse(req.query);
   const filter: Record<string, unknown> = {};
   if (status) filter.status = status;
+  if (approval) filter.approval = approval;
   if (employee) filter.employee = employee;
   if (patient) filter.patient = patient;
   if (from || to) filter.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
@@ -154,4 +165,26 @@ attendanceRouter.get('/:id/photo', requirePermission('attendance', 'view'), asyn
   const doc = await Attendance.findById(idParams.parse(req.params).id).select('+selfie');
   if (!doc) throw new HttpError(404, 'Attendance record not found');
   res.json({ image: doc.selfie ? toDataUrl(doc.selfie) : '' });
+});
+
+/** A manager confirms a Present record. Only accepted attendance can be approved (a Rejected try is not attendance). */
+attendanceRouter.patch('/:id/approve', requirePermission('attendance', 'edit'), async (req, res) => {
+  const id = idParams.parse(req.params).id;
+  const doc = await Attendance.findById(id);
+  if (!doc) throw new HttpError(404, 'Attendance record not found');
+  if (doc.status !== 'Present') throw new HttpError(409, 'Only attendance that was accepted can be approved');
+  if (doc.approval !== 'Approved') {
+    doc.approval = 'Approved';
+    doc.approvedAt = new Date();
+    doc.approvedBy = req.auth!.user._id;
+    await doc.save();
+  }
+  res.json(shape(await doc.populate([...populated])));
+});
+
+/** Removes a record. If it was today's Present record, the employee can mark attendance again. */
+attendanceRouter.delete('/:id', requirePermission('attendance', 'delete'), async (req, res) => {
+  const gone = await Attendance.findByIdAndDelete(idParams.parse(req.params).id);
+  if (!gone) throw new HttpError(404, 'Attendance record not found');
+  res.status(204).end();
 });

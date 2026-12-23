@@ -20,7 +20,7 @@ const EnvSchema = z.object({
   LUXAND_CLOUD_API_TOKEN: z.string().optional(),
   ATTENDANCE_MIN_MATCH: z.coerce.number().min(50).max(100).default(98), // face match, percent
   ATTENDANCE_MIN_LIVENESS: z.coerce.number().min(0).max(1).default(0.9), // liveness score, 0-1
-  ATTENDANCE_RADIUS_METERS: z.coerce.number().positive().default(200), // how close to the patient's location
+  ATTENDANCE_RADIUS_METERS: z.coerce.number().positive().default(50), // metres from the patient's location that still counts
 });
 
 const parsed = EnvSchema.safeParse(process.env);

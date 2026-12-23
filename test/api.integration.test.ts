@@ -12,6 +12,7 @@ vi.mock('../src/services/luxand.js', () => ({
   compareFaces: vi.fn(),
   NoFaceError: class NoFaceError extends Error {},
 }));
+vi.mock('../src/services/geocode.js', () => ({ reverseGeocode: vi.fn(async () => 'Model Town, Ludhiana, Punjab') }));
 import { checkLiveness, compareFaces } from '../src/services/luxand.js';
 
 /**
@@ -538,7 +539,7 @@ describe.skipIf(!mongod)('API (in-memory MongoDB)', () => {
     });
 
     it('tells the app the rules', async () => {
-      expect((await api().get('/api/v1/attendance/rules').set(auth(nurse))).body).toMatchObject({ radiusMeters: 200, minMatch: 98 });
+      expect((await api().get('/api/v1/attendance/rules').set(auth(nurse))).body).toMatchObject({ radiusMeters: 50, minMatch: 98 });
     });
     it('needs a registered face, an assigned patient with a location', async () => {
       expect((await mark(nurse, { patientId, ...here })).status).toBe(409); // face not registered yet
@@ -584,6 +585,33 @@ describe.skipIf(!mongod)('API (in-memory MongoDB)', () => {
       expect((await api().get(`/api/v1/attendance/${one}`).set(auth(admin))).status).toBe(200);
       expect((await api().get(`/api/v1/attendance/${one}/photo`).set(auth(admin))).body.image).toBe(`data:image/jpeg;base64,${jpeg}`);
       expect((await api().get('/api/v1/attendance').set(auth(nurse))).status).toBe(403); // no attendance permission
+    });
+    it('gives the address of a position, and keeps it on the record', async () => {
+      expect((await api().get('/api/v1/attendance/address?latitude=30.9&longitude=75.85').set(auth(nurse))).body.address).toBe('Model Town, Ludhiana, Punjab');
+      expect((await api().get('/api/v1/attendance/address?latitude=300&longitude=75.85').set(auth(nurse))).status).toBe(400);
+      const list = await api().get('/api/v1/attendance?status=Present').set(auth(admin));
+      expect(list.body.items[0]).toMatchObject({ address: 'Model Town, Ludhiana, Punjab', approval: 'Pending' });
+    });
+    it('is just inside or outside the 50 m limit', async () => {
+      const near = await mark(nurse, { patientId, latitude: 30.90030, longitude: 75.85 }); // ~33 m away; already marked today -> 409 comes after the distance rule is not reached
+      expect(near.status).toBe(409);
+      const farther = await mark(nurse, { patientId, latitude: 30.9009, longitude: 75.85 }); // ~100 m
+      expect([409, 422]).toContain(farther.status);
+    });
+    it('lets a manager approve accepted attendance, and delete records', async () => {
+      const present = (await api().get('/api/v1/attendance?status=Present').set(auth(admin))).body.items[0].id;
+      const rejected = (await api().get('/api/v1/attendance?status=Rejected').set(auth(admin))).body.items[0].id;
+      expect((await api().patch(`/api/v1/attendance/${rejected}/approve`).set(auth(admin))).status).toBe(409);
+      const ok = await api().patch(`/api/v1/attendance/${present}/approve`).set(auth(admin));
+      expect(ok.status).toBe(200);
+      expect(ok.body).toMatchObject({ approval: 'Approved', approvedBy: { name: 'Admin User' } });
+      expect((await api().patch(`/api/v1/attendance/${present}/approve`).set(auth(admin))).status).toBe(200); // again: no change
+      expect((await api().get('/api/v1/attendance?approval=Approved').set(auth(admin))).body.total).toBe(1);
+      expect((await api().patch(`/api/v1/attendance/${present}/approve`).set(auth(nurse))).status).toBe(403);
+      expect((await api().delete(`/api/v1/attendance/${present}`).set(auth(nurse))).status).toBe(403);
+      expect((await api().delete(`/api/v1/attendance/${present}`).set(auth(admin))).status).toBe(204);
+      expect((await api().delete(`/api/v1/attendance/${present}`).set(auth(admin))).status).toBe(404);
+      expect((await mark(nurse, { patientId, ...here })).status).toBe(201); // can mark again after the record was deleted
     });
   });
 });

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { objectIdSchema } from '../../utils/objectId.js';
 import { faceSchema, locationSchema } from '../auth/auth.schemas.js';
-import { ATTENDANCE_STATUSES } from '../../models/Attendance.js';
+import { APPROVAL_STATUSES, ATTENDANCE_STATUSES } from '../../models/Attendance.js';
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD');
 
@@ -18,8 +18,15 @@ export const listAttendanceQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   search: z.string().trim().max(100).optional(), // employee name, patient name or patient ID
   status: z.enum(ATTENDANCE_STATUSES).optional(),
+  approval: z.enum(APPROVAL_STATUSES).optional(),
   from: isoDate.optional(),
   to: isoDate.optional(),
   employee: objectIdSchema.optional(),
   patient: objectIdSchema.optional(),
+});
+
+/** Where is this? (for the camera screen, which shows the address) */
+export const addressQuery = z.object({
+  latitude: z.coerce.number().min(-90).max(90),
+  longitude: z.coerce.number().min(-180).max(180),
 });
