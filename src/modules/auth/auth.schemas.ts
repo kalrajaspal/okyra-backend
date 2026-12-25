@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-// A JPEG or PNG photo as base64 (a "data:image/…;base64," prefix is allowed and removed). About 700 KB of text is plenty for a phone selfie.
-const MAX_IMAGE_CHARS = 700_000;
+// A JPEG or PNG photo as base64 (a "data:image/…;base64," prefix is allowed and removed). Up to about 4.5 MB of image data (6M base64 characters), which covers a full-quality phone selfie.
+const MAX_IMAGE_CHARS = 6_000_000;
 const JPEG_START = '/9j/'; // base64 of the JPEG signature (FF D8 FF)
 const PNG_START = 'iVBOR'; // base64 of the PNG signature
 
