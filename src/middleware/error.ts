@@ -41,5 +41,9 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     res.status(413).json({ error: 'The request is too large. Send fewer rows at a time' });
     return;
   }
-  res.status(status).json({ error: status >= 500 ? 'Internal server error' : bodyStatus && !(err instanceof HttpError) ? 'Invalid request body' : err.message });
+  // An HttpError message is written for the user (for example "Face verification is unavailable right now"), so it is shown even for 5xx.
+  // Any other 5xx is an unexpected failure: its details stay in the log only.
+  const message =
+    err instanceof HttpError ? err.message : status >= 500 ? 'Internal server error' : bodyStatus ? 'Invalid request body' : err.message;
+  res.status(status).json({ error: message });
 };
