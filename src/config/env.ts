@@ -16,7 +16,12 @@ const EnvSchema = z.object({
   ADMIN_EMAIL: z.email().optional(),
   ADMIN_PASSWORD: z.string().min(8).optional(),
 
-  // Attendance: faces are checked with Luxand.cloud on the server (the token never goes into the mobile app).
+  // Attendance: faces are checked on the server with AWS Rekognition or Luxand.cloud (keys never go into the mobile app).
+  // FACE_PROVIDER picks one. If it is not set, AWS is used when the AWS keys are present, otherwise Luxand.
+  FACE_PROVIDER: z.enum(['aws', 'luxand']).optional(),
+  AWS_REGION: z.string().min(1).default('ap-south-1'),
+  AWS_ACCESS_KEY_ID: z.string().optional(),
+  AWS_SECRET_ACCESS_KEY: z.string().optional(),
   LUXAND_CLOUD_API_TOKEN: z.string().optional(),
   ATTENDANCE_MIN_MATCH: z.coerce.number().min(50).max(100).default(98), // face match, percent
   ATTENDANCE_MIN_LIVENESS: z.coerce.number().min(0).max(1).default(0.9), // liveness score, 0-1

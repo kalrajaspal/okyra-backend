@@ -156,9 +156,9 @@ usersRouter.patch('/:id', requirePermission('users', 'edit'), async (req, res) =
 usersRouter.delete('/:id', requirePermission('users', 'delete'), async (req, res) => {
   const user = await User.findById(idParams.parse(req.params).id);
   if (!user) throw new HttpError(404, 'User not found');
+  if ((await isAdminRole(user.role)) && !req.auth!.role.isSystem) throw new HttpError(403, 'Only an Admin can delete an Admin user');
   if (user.isSystem) throw new HttpError(400, 'The default Admin user cannot be deleted');
   if (user.id === req.auth!.user.id) throw new HttpError(400, 'You cannot delete your own account');
-  if ((await isAdminRole(user.role)) && !req.auth!.role.isSystem) throw new HttpError(403, 'Only an Admin can delete an Admin user');
   await assertAnotherAdminRemains(user);
   await user.deleteOne();
   await User.updateMany({ reportingTo: user._id }, { $set: { reportingTo: null } }); // nobody keeps a dangling manager

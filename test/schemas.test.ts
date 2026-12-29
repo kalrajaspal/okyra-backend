@@ -119,7 +119,8 @@ describe('face and location (mobile first-time setup)', () => {
     expect(faceSchema.safeParse({ image: `iVBOR${'A'.repeat(20)}` }).success).toBe(true);
   });
   it('rejects empty, non-image, non-base64 and oversized photos', () => {
-    for (const image of ['', 'hello world', 'R0lGODlh' + 'A'.repeat(20), '/9j/not base64!', `/9j/${'A'.repeat(700_001)}`]) {
+    expect(faceSchema.safeParse({ image: `/9j/${'A'.repeat(1_000_000)}` }).success).toBe(true); // a big phone photo is fine
+    for (const image of ['', 'hello world', 'R0lGODlh' + 'A'.repeat(20), '/9j/not base64!', `/9j/${'A'.repeat(6_000_001)}`]) {
       expect(faceSchema.safeParse({ image }).success).toBe(false);
     }
   });

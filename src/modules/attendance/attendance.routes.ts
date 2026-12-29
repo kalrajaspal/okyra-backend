@@ -6,7 +6,7 @@ import { Attendance } from '../../models/Attendance.js';
 import { Patient } from '../../models/Patient.js';
 import { User } from '../../models/User.js';
 import { reverseGeocode } from '../../services/geocode.js';
-import { checkLiveness, compareFaces, NoFaceError } from '../../services/luxand.js';
+import { checkLiveness, compareFaces, NoFaceError } from '../../services/faces.js';
 import { dayKey, distanceMeters } from '../../utils/geo.js';
 import { idParams } from '../../utils/objectId.js';
 import { escapeRegex, pageResult } from '../../utils/pagination.js';
