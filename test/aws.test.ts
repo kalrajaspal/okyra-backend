@@ -12,11 +12,26 @@ vi.mock('@aws-sdk/client-rekognition', () => ({
   CompareFacesCommand: class {
     constructor(public input: unknown) {}
   },
+  CreateFaceLivenessSessionCommand: class {
+    constructor(public input: unknown) {}
+  },
+  GetFaceLivenessSessionResultsCommand: class {
+    constructor(public input: unknown) {}
+  },
+}));
+const stsSend = vi.hoisted(() => vi.fn());
+vi.mock('@aws-sdk/client-sts', () => ({
+  STSClient: class {
+    send = stsSend;
+  },
+  GetFederationTokenCommand: class {
+    constructor(public input: unknown) {}
+  },
 }));
 
 process.env.AWS_ACCESS_KEY_ID = 'test-key';
 process.env.AWS_SECRET_ACCESS_KEY = 'test-secret';
-const { checkLiveness, compareFaces } = await import('../src/services/aws.js');
+const { checkLiveness, compareFaces, createLivenessSession, getLivenessResult, livenessCredentials } = await import('../src/services/aws.js');
 const { NoFaceError } = await import('../src/services/luxand.js');
 const { faceProvider } = await import('../src/services/faces.js');
 
@@ -85,5 +100,37 @@ describe('aws compareFaces', () => {
   it('answers 502 for other AWS failures', async () => {
     send.mockRejectedValueOnce(Object.assign(new Error('boom'), { name: 'InternalServerError' }));
     await expect(compareFaces(photo, photo)).rejects.toMatchObject({ status: 502 });
+  });
+});
+
+describe('aws Face Liveness session', () => {
+  beforeEach(() => {
+    send.mockReset();
+    stsSend.mockReset();
+  });
+
+  it('creates a session and returns its id', async () => {
+    send.mockResolvedValueOnce({ SessionId: 'sess-1' });
+    expect(await createLivenessSession()).toBe('sess-1');
+  });
+  it('gives short-lived credentials limited to the liveness stream', async () => {
+    const expiration = new Date('2027-01-01T10:15:00Z');
+    stsSend.mockResolvedValueOnce({ Credentials: { AccessKeyId: 'AK', SecretAccessKey: 'SK', SessionToken: 'TK', Expiration: expiration } });
+    expect(await livenessCredentials()).toEqual({ accessKeyId: 'AK', secretAccessKey: 'SK', sessionToken: 'TK', expiration: expiration.toISOString() });
+    const input = (stsSend.mock.calls[0]![0] as { input: { DurationSeconds: number; Policy: string } }).input;
+    expect(input.DurationSeconds).toBe(900);
+    expect(JSON.parse(input.Policy).Statement[0].Action).toBe('rekognition:StartFaceLivenessSession');
+  });
+  it('reads the verdict and the reference frame', async () => {
+    send.mockResolvedValueOnce({ Status: 'SUCCEEDED', Confidence: 97.4, ReferenceImage: { Bytes: new Uint8Array([1, 2, 3]) } });
+    expect(await getLivenessResult('sess-1')).toEqual({ status: 'SUCCEEDED', confidence: 97.4, image: Buffer.from([1, 2, 3]) });
+  });
+  it('treats an unknown session as expired', async () => {
+    send.mockRejectedValueOnce(Object.assign(new Error('nope'), { name: 'SessionNotFoundException' }));
+    expect(await getLivenessResult('gone')).toEqual({ status: 'EXPIRED', confidence: 0, image: null });
+  });
+  it('answers 503 when the account may not use Face Liveness', async () => {
+    send.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'AccessDeniedException' }));
+    await expect(createLivenessSession()).rejects.toMatchObject({ status: 503 });
   });
 });
