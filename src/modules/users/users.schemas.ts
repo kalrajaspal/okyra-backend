@@ -20,11 +20,14 @@ export const addressSchema = z.object({
   pincode: z.string().regex(/^[1-9]\d{5}$/, 'Pincode must be 6 digits'),
 });
 
+const MAX_DOCUMENT_IMAGE_CHARS = 700_000;
+
 const documentSchema = z.object({
   type: z.string().trim().min(1, 'Document type is required'),
   number: z.string().trim().min(1, 'Unique ID is required').max(60),
-  front: z.string().max(300).optional().default(''),
-  back: z.string().max(300).optional().default(''),
+  // A small JPEG as a data URL (the web app shrinks it first). Older records hold only a file name.
+  front: z.string().max(MAX_DOCUMENT_IMAGE_CHARS, 'The document image is too large').optional().default(''),
+  back: z.string().max(MAX_DOCUMENT_IMAGE_CHARS, 'The document image is too large').optional().default(''),
 });
 
 // No .default() in here: the same object is reused for PATCH, where an absent field must stay absent.
@@ -38,7 +41,7 @@ export const userFields = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
   role: objectIdSchema,
   department: text,
-  zone: text,
+  zone: text.min(1, 'Zone is required'),
   branch: text,
   grade: text,
   level: text,
@@ -68,8 +71,8 @@ export const coordinatesTogether = (v: { baseLatitude?: number | null | undefine
 const coordinatesMessage = { message: 'Enter both latitude and longitude, or leave both empty', path: ['baseLatitude'] };
 const datesMessage = { message: 'Leaving date cannot be earlier than the joining date', path: ['leavingDate'] };
 
-const required = userFields.pick({ firstName: true, lastName: true, email: true, mobile: true, password: true, role: true, primaryAddress: true });
-const optional = userFields.omit({ firstName: true, lastName: true, email: true, mobile: true, password: true, role: true, primaryAddress: true }).partial();
+const required = userFields.pick({ firstName: true, lastName: true, email: true, mobile: true, password: true, role: true, zone: true, primaryAddress: true });
+const optional = userFields.omit({ firstName: true, lastName: true, email: true, mobile: true, password: true, role: true, zone: true, primaryAddress: true }).partial();
 
 export const createUserSchema = required.extend(optional.shape).refine(leavingAfterJoining, datesMessage).refine(coordinatesTogether, coordinatesMessage);
 export const updateUserSchema = userFields.partial().refine(leavingAfterJoining, datesMessage).refine(coordinatesTogether, coordinatesMessage);

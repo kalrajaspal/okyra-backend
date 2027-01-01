@@ -7,7 +7,7 @@ import { formatPatientId } from '../src/modules/patients/patients.routes.js';
 
 const ID = '507f1f77bcf86cd799439011';
 const address = { line: '12 Model Town', state: 'Punjab', district: 'Ludhiana', city: 'Ludhiana', pincode: '141001' };
-const validUser = { firstName: 'Anita', lastName: 'Rao', email: ' Anita@Example.com ', mobile: '9876543210', password: 'secret123', role: ID, primaryAddress: address };
+const validUser = { firstName: 'Anita', lastName: 'Rao', email: ' Anita@Example.com ', mobile: '9876543210', password: 'secret123', role: ID, zone: 'North Zone', primaryAddress: address };
 
 describe('permissions', () => {
   it('fills missing modules with no access and removes duplicates', () => {
@@ -38,6 +38,8 @@ describe('user schema', () => {
     ['bad email', { email: 'nope' }],
     ['bad pincode', { primaryAddress: { ...address, pincode: '12345' } }],
     ['missing role', { role: undefined }],
+    ['missing zone', { zone: undefined }],
+    ['blank zone', { zone: '  ' }],
     ['leaving before joining', { joiningDate: '2025-05-01', leavingDate: '2025-04-01' }],
     ['balance not a 0.5 step', { clBalance: 1.3 }],
     ['negative balance', { compOffBalance: -1 }],
@@ -61,6 +63,7 @@ describe('user schema', () => {
   });
   it('PATCH keeps absent fields absent', () => {
     expect(updateUserSchema.parse({ department: 'Sales' })).toEqual({ department: 'Sales' });
+    expect(updateUserSchema.safeParse({ zone: '' }).success).toBe(false); // a zone cannot be cleared
   });
 });
 
@@ -141,6 +144,9 @@ describe('attendance schemas', () => {
     expect(markSchema.safeParse({ ...ok, latitude: 120 }).success).toBe(false);
     expect(markSchema.safeParse({ ...ok, patientId: 'x' }).success).toBe(false);
     expect(markSchema.safeParse({ ...ok, image: '' }).success).toBe(false);
+    const { image: _photo, ...noPhoto } = ok;
+    expect(markSchema.safeParse(noPhoto).success).toBe(false); // needs a photo or a liveness session
+    expect(markSchema.safeParse({ ...noPhoto, livenessSessionId: 'abc-123' }).success).toBe(true);
   });
   it('measures distance in metres', async () => {
     const { distanceMeters } = await import('../src/utils/geo.js');

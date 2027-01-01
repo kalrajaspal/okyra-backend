@@ -31,7 +31,7 @@ const app = createApp();
 const api = () => request(app);
 const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 const address = { line: '12 Model Town', state: 'Punjab', district: 'Ludhiana', city: 'Ludhiana', pincode: '141001' };
-const newUser = (over: object = {}) => ({ firstName: 'Anita', lastName: 'Rao', email: 'anita@example.com', mobile: '9876543210', password: 'secret123', primaryAddress: address, ...over });
+const newUser = (over: object = {}) => ({ firstName: 'Anita', lastName: 'Rao', email: 'anita@example.com', mobile: '9876543210', password: 'secret123', zone: 'North', primaryAddress: address, ...over });
 const newPatient = (over: object = {}) => ({
   fullName: 'Ravi Kumar', approxAge: 72, careLocationType: 'Home', addressLine1: '5', addressLine2: 'Model Town', city: 'Ludhiana', state: 'Punjab',
   pincode: '141001', contactName: 'Sunil', contactRelationship: 'Son', contactMobile: '9876543210', updatesAuthorised: 'Yes', consentStatus: 'Pending', ...over,
@@ -112,7 +112,7 @@ describe.skipIf(!mongod)('API (in-memory MongoDB)', () => {
       expect(up.body.permissions.patients).toEqual(['view', 'create']);
       expect(up.body.permissions.users).toEqual([]);
       const mods = await api().get('/api/v1/roles/modules').set(auth(admin));
-      expect(mods.body.modules).toEqual(['users', 'roles', 'patients', 'addresses', 'attendance']);
+      expect(mods.body.modules).toEqual(['users', 'roles', 'patients', 'addresses', 'zones', 'attendance']);
       expect(mods.body.roleTypes).toEqual(['Administrative employee', 'Medical employee']);
     });
     it('rejects unknown modules and protects the Admin role', async () => {
@@ -169,6 +169,19 @@ describe.skipIf(!mongod)('API (in-memory MongoDB)', () => {
       expect(res.body.items[0].email).toBe('anita@example.com');
       expect((await api().get('/api/v1/users?limit=1').set(auth(admin))).body.items).toHaveLength(1);
       expect((await api().get('/api/v1/users?search=.*').set(auth(admin))).body.total).toBe(0); // regex characters are escaped
+    });
+    it('keeps document images out of the list, and returns them when one user is read', async () => {
+      const image = `data:image/jpeg;base64,/9j/${'A'.repeat(1000)}`;
+      const up = await api().patch(`/api/v1/users/${userId}`).set(auth(admin)).send({ documents: [{ type: 'Aadhaar', number: '1234', front: image, back: '' }] });
+      expect(up.status).toBe(200);
+      expect(up.body.documents).toEqual([{ type: 'Aadhaar', number: '1234' }]);
+      const list = await api().get('/api/v1/users?search=anita').set(auth(admin));
+      expect(list.body.items[0].documents).toEqual([{ type: 'Aadhaar', number: '1234' }]);
+      const one = await api().get(`/api/v1/users/${userId}`).set(auth(admin));
+      expect(one.body.documents).toEqual([{ type: 'Aadhaar', number: '1234', front: image, back: '' }]);
+      const huge = `data:image/jpeg;base64,${'A'.repeat(700_001)}`;
+      expect((await api().patch(`/api/v1/users/${userId}`).set(auth(admin)).send({ documents: [{ type: 'Aadhaar', number: '1234', front: huge }] })).status).toBe(400);
+      await api().patch(`/api/v1/users/${userId}`).set(auth(admin)).send({ documents: [] });
     });
     it('lets the new user sign in, and the password can be changed', async () => {
       expect((await login('anita@example.com', 'secret123')).status).toBe(200);
@@ -522,6 +535,34 @@ describe.skipIf(!mongod)('API (in-memory MongoDB)', () => {
       expect((await api().get('/api/v1/patients/not-an-id').set(auth(admin))).status).toBe(400);
     });
   });
+  describe('zones', () => {
+    let zoneId = '';
+    it('creates a zone with cities, an address and a map point', async () => {
+      const res = await api().post('/api/v1/zones').set(auth(admin)).send({ name: 'North Zone', cities: ['Ludhiana', 'Jalandhar', 'Ludhiana'], address: 'Sector 5, Model Town', latitude: 30.9, longitude: 75.85 });
+      expect(res.status).toBe(201);
+      expect(res.body).toMatchObject({ name: 'North Zone', cities: ['Ludhiana', 'Jalandhar'], address: 'Sector 5, Model Town', latitude: 30.9, longitude: 75.85, status: 'Active' });
+      zoneId = res.body.id;
+    });
+    it('needs a name, both coordinates or none, and a unique name', async () => {
+      expect((await api().post('/api/v1/zones').set(auth(admin)).send({ name: '  ' })).status).toBe(400);
+      expect((await api().post('/api/v1/zones').set(auth(admin)).send({ name: 'Half', latitude: 30.9 })).status).toBe(400);
+      expect((await api().post('/api/v1/zones').set(auth(admin)).send({ name: 'Far', latitude: 95, longitude: 10 })).status).toBe(400);
+      expect((await api().post('/api/v1/zones').set(auth(admin)).send({ name: 'north zone' })).status).toBe(409);
+      expect((await api().post('/api/v1/zones').set(auth(admin)).send({ name: 'Bare' })).body).toMatchObject({ cities: [], address: '', latitude: null, longitude: null });
+    });
+    it('lists, searches, edits, offers active names and deletes', async () => {
+      const list = await api().get('/api/v1/zones').query({ search: 'ludhiana' }).set(auth(admin));
+      expect(list.body.items.map((z: { name: string }) => z.name)).toEqual(['North Zone']);
+      const up = await api().patch(`/api/v1/zones/${zoneId}`).set(auth(admin)).send({ address: 'New address', status: 'Inactive' });
+      expect(up.body).toMatchObject({ address: 'New address', status: 'Inactive', name: 'North Zone' });
+      expect((await api().patch(`/api/v1/zones/${zoneId}`).set(auth(admin)).send({ name: 'Bare' })).status).toBe(409);
+      const names = await api().get('/api/v1/zones/options').set(auth(admin));
+      expect(names.body.names).toEqual(['Bare']); // the inactive one is left out
+      expect((await api().delete(`/api/v1/zones/${zoneId}`).set(auth(admin))).status).toBe(204);
+      expect((await api().get(`/api/v1/zones/${zoneId}`).set(auth(admin))).status).toBe(404);
+    });
+  });
+
   describe('attendance', () => {
     const jpeg = `/9j/${'A'.repeat(200)}`;
     const here = { latitude: 30.9, longitude: 75.85 };
@@ -559,14 +600,15 @@ describe.skipIf(!mongod)('API (in-memory MongoDB)', () => {
 
       vi.mocked(checkLiveness).mockResolvedValueOnce({ live: true, score: 0.99 });
       vi.mocked(compareFaces).mockResolvedValueOnce({ similarity: 97.5 });
-      expect((await mark(nurse, { patientId, ...here })).body.error).toMatch(/did not match \(97.5%\)/);
+      expect((await mark(nurse, { patientId, ...here })).body.error).toBe('Face did not match');
     });
     it('accepts a live, matching face near the patient, once a day', async () => {
       vi.mocked(checkLiveness).mockResolvedValue({ live: true, score: 0.99 });
       vi.mocked(compareFaces).mockResolvedValue({ similarity: 99.1 });
       const ok = await mark(nurse, { patientId, ...here, accuracy: 12 });
       expect(ok.status).toBe(201);
-      expect(ok.body).toMatchObject({ similarity: 99.1 });
+      expect(ok.body).toMatchObject({ distanceMeters: expect.any(Number) });
+      expect(ok.body.similarity).toBeUndefined();
       expect((await mark(nurse, { patientId, ...here })).status).toBe(409);
       const mine = await api().get('/api/v1/patients/mine').set(auth(nurse));
       expect(mine.body.items.find((p: { id: string }) => p.id === patientId).attendanceToday).toBe(true);
@@ -612,6 +654,52 @@ describe.skipIf(!mongod)('API (in-memory MongoDB)', () => {
       expect((await api().delete(`/api/v1/attendance/${present}`).set(auth(admin))).status).toBe(204);
       expect((await api().delete(`/api/v1/attendance/${present}`).set(auth(admin))).status).toBe(404);
       expect((await mark(nurse, { patientId, ...here })).status).toBe(201); // can mark again after the record was deleted
+    });
+  });
+  describe('attendance at the zone (no assigned patients)', () => {
+    const jpeg = `/9j/${'A'.repeat(200)}`;
+    const spot = { latitude: 28.6139, longitude: 77.209 };
+    let staff = '';
+    let staffId = '';
+    const mark = (token: string, body: object = {}) => api().post('/api/v1/attendance').set(auth(token)).send({ image: jpeg, ...spot, ...body });
+
+    beforeAll(async () => {
+      await api().post('/api/v1/zones').set(auth(admin)).send({ name: 'Delhi Zone', cities: ['Delhi'], address: 'Connaught Place', ...spot });
+      await api().post('/api/v1/zones').set(auth(admin)).send({ name: 'No Spot Zone' });
+      const role = (await api().post('/api/v1/roles').set(auth(admin)).send({ name: 'Zone staff', roleType: 'Administrative employee' })).body.id;
+      staffId = (await api().post('/api/v1/users').set(auth(admin)).send(newUser({ email: 'zone.staff@example.com', role, zone: 'Delhi Zone', firstName: 'Zoya', lastName: 'Zone' }))).body.id;
+      staff = (await login('zone.staff@example.com', 'secret123')).body.token;
+      await api().post('/api/v1/auth/face').set(auth(staff)).send({ image: jpeg });
+      vi.mocked(checkLiveness).mockResolvedValue({ live: true, score: 0.99 });
+      vi.mocked(compareFaces).mockResolvedValue({ similarity: 99.3 });
+    });
+
+    it('tells the app which zone to use', async () => {
+      const res = await api().get('/api/v1/attendance/my-zone').set(auth(staff));
+      expect(res.body).toMatchObject({ hasPatients: false, zoneName: 'Delhi Zone', attendanceToday: false, zone: { name: 'Delhi Zone', latitude: 28.6139, longitude: 77.209 } });
+    });
+    it('marks attendance at the zone location, once a day', async () => {
+      expect((await mark(staff, { latitude: 28.7, longitude: 77.209 })).status).toBe(422); // about 9 km away
+      const ok = await mark(staff);
+      expect(ok.status).toBe(201);
+      expect((await mark(staff)).status).toBe(409);
+      expect((await api().get('/api/v1/attendance/my-zone').set(auth(staff))).body.attendanceToday).toBe(true);
+    });
+    it('shows the zone in the CRM instead of a patient', async () => {
+      const list = await api().get('/api/v1/attendance?search=zoya').set(auth(admin));
+      expect(list.body.total).toBe(2); // the rejected try and the accepted one
+      expect(list.body.items[0]).toMatchObject({ employee: { name: 'Zoya Zone' }, patient: null, zone: { name: 'Delhi Zone' } });
+      expect((await api().get('/api/v1/attendance?search=delhi').set(auth(admin))).body.total).toBe(2);
+    });
+    it('is refused when the zone has no location, when there is no zone, or when patients are assigned', async () => {
+      await api().patch(`/api/v1/users/${staffId}`).set(auth(admin)).send({ zone: 'No Spot Zone' });
+      expect((await mark(staff)).status).toBe(409);
+      await api().patch(`/api/v1/users/${staffId}`).set(auth(admin)).send({ zone: 'Delhi Zone' });
+      await api().post('/api/v1/patients').set(auth(admin)).send(newPatient({ fullName: 'Zone Patient', assignedEmployees: [staffId] }));
+      const res = await mark(staff);
+      expect(res.status).toBe(409);
+      expect(res.body.error).toMatch(/patients assigned/);
+      expect((await api().get('/api/v1/attendance/my-zone').set(auth(staff))).body.hasPatients).toBe(true);
     });
   });
 });

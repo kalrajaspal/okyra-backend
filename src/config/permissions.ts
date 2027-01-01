@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Modules that can be protected. Keep in step with PERMISSION_MODULES in the web app. */
-export const PERMISSION_MODULES = ['users', 'roles', 'patients', 'addresses', 'attendance'] as const;
+export const PERMISSION_MODULES = ['users', 'roles', 'patients', 'addresses', 'zones', 'attendance'] as const;
 export const PERMISSION_ACTIONS = ['view', 'create', 'edit', 'delete'] as const;
 
 export type PermissionModule = (typeof PERMISSION_MODULES)[number];

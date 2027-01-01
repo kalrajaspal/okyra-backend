@@ -8,10 +8,15 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-
 /** Only the live check, used by the camera screen before the real submit. */
 export const livenessSchema = faceSchema;
 
-export const markSchema = faceSchema.extend(locationSchema.shape).extend({
-  patientId: objectIdSchema,
-  accuracy: z.number().min(0).max(100_000).optional(),
-});
+export const markSchema = locationSchema
+  .extend({
+    // A photo (Luxand) or the id of a finished AWS Face Liveness session (AWS): one of the two.
+    image: faceSchema.shape.image.optional(),
+    livenessSessionId: z.string().trim().min(1).max(100).optional(),
+    patientId: objectIdSchema.optional(), // left out to mark attendance at the employee's zone (only when no patient is assigned)
+    accuracy: z.number().min(0).max(100_000).optional(),
+  })
+  .refine((v) => v.image || v.livenessSessionId, { message: 'A face check is needed', path: ['image'] });
 
 export const listAttendanceQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),

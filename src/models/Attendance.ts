@@ -7,7 +7,9 @@ export const APPROVAL_STATUSES = ['Pending', 'Approved'] as const;
 const attendanceSchema = new Schema(
   {
     employee: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    patient: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
+    // Attendance is marked at a patient, or (for an employee with no assigned patients) at their zone: exactly one of these is set.
+    patient: { type: Schema.Types.ObjectId, ref: 'Patient', default: null, index: true },
+    zone: { type: Schema.Types.ObjectId, ref: 'Zone', default: null, index: true },
     date: { type: String, required: true, index: true }, // 'YYYY-MM-DD' in the business time zone
     status: { type: String, enum: ATTENDANCE_STATUSES, required: true, index: true },
     reason: { type: String, default: '' }, // why it was rejected
@@ -17,7 +19,7 @@ const attendanceSchema = new Schema(
     approvedAt: { type: Date, default: null },
     approvedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 
-    // Where the employee was, and how far that is from the patient.
+    // Where the employee was, and how far that is from the patient (or the zone).
     latitude: { type: Number, required: true },
     longitude: { type: Number, required: true },
     accuracy: { type: Number, default: null }, // metres, as reported by the phone
@@ -35,6 +37,7 @@ const attendanceSchema = new Schema(
 );
 
 // One accepted attendance per employee, patient and day; rejected tries are only kept as a record.
+// A zone record has no patient (null), so the same index allows one accepted zone attendance per employee and day.
 attendanceSchema.index({ employee: 1, patient: 1, date: 1 }, { unique: true, partialFilterExpression: { status: 'Present' } });
 attendanceSchema.index({ createdAt: -1 });
 cleanJson(attendanceSchema);

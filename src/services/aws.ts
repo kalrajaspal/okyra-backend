@@ -1,4 +1,5 @@
-import { CompareFacesCommand, DetectFacesCommand, RekognitionClient } from '@aws-sdk/client-rekognition';
+import { CompareFacesCommand, CreateFaceLivenessSessionCommand, DetectFacesCommand, GetFaceLivenessSessionResultsCommand, RekognitionClient } from '@aws-sdk/client-rekognition';
+import { GetFederationTokenCommand, STSClient } from '@aws-sdk/client-sts';
 import { env } from '../config/env.js';
 import { HttpError } from '../middleware/error.js';
 import { logger } from '../logger.js';
@@ -9,8 +10,10 @@ import { NoFaceError, type FaceMatch, type Liveness } from './luxand.js';
  *
  * - compareFaces: Rekognition CompareFaces, the similarity is a percentage (0-100).
  * - checkLiveness: a photo quality gate built on DetectFaces: exactly one clear, front-facing face with open eyes and no
- *   sunglasses. This is NOT anti-spoofing (it cannot tell a live face from a photo of a face); real liveness needs Rekognition
- *   Face Liveness, which is a video session started from the app.
+ *   sunglasses. This is NOT anti-spoofing (it cannot tell a live face from a photo of a face).
+ * - Face Liveness (createLivenessSession, livenessCredentials, getLivenessResult): the real anti-spoofing check. The server creates a
+ *   session, the app streams a short selfie video to AWS (in a WebView, with short-lived credentials that can only do that), and the
+ *   server then reads AWS's verdict and a high-quality frame of the person. See attendance.routes.ts.
  */
 let client: RekognitionClient | undefined;
 const rekognition = () => {
@@ -21,6 +24,17 @@ const rekognition = () => {
     maxAttempts: 2,
   });
   return client;
+};
+
+let stsClient: STSClient | undefined;
+const sts = () => {
+  if (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY) throw new HttpError(503, 'Face verification is not set up on the server yet');
+  stsClient ??= new STSClient({
+    region: env.AWS_REGION,
+    credentials: { accessKeyId: env.AWS_ACCESS_KEY_ID, secretAccessKey: env.AWS_SECRET_ACCESS_KEY },
+    maxAttempts: 2,
+  });
+  return stsClient;
 };
 
 const ACCOUNT_PROBLEMS = new Set([
@@ -86,5 +100,55 @@ export async function compareFaces(reference: Buffer, candidate: Buffer): Promis
   } catch (err) {
     if (err instanceof HttpError || err instanceof NoFaceError) throw err;
     fail(err, 'CompareFaces');
+  }
+}
+
+export type LivenessCredentials = { accessKeyId: string; secretAccessKey: string; sessionToken: string; expiration: string };
+
+/** Starts a Face Liveness session. The app streams its video to AWS against this id. */
+export async function createLivenessSession(): Promise<string> {
+  try {
+    const out = await rekognition().send(new CreateFaceLivenessSessionCommand({ Settings: { AuditImagesLimit: 0 } }));
+    if (!out.SessionId) throw new HttpError(502, 'Face verification failed. Try again');
+    return out.SessionId;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    fail(err, 'CreateFaceLivenessSession');
+  }
+}
+
+/**
+ * Short-lived credentials (15 minutes) for the WebView. They are limited to starting a liveness video session, so nothing else in
+ * the AWS account can be done with them, and the permanent keys never leave the server.
+ */
+export async function livenessCredentials(): Promise<LivenessCredentials> {
+  try {
+    const out = await sts().send(
+      new GetFederationTokenCommand({
+        Name: 'okyra-liveness',
+        DurationSeconds: 900,
+        Policy: JSON.stringify({ Version: '2012-10-17', Statement: [{ Effect: 'Allow', Action: 'rekognition:StartFaceLivenessSession', Resource: '*' }] }),
+      }),
+    );
+    const c = out.Credentials;
+    if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken || !c.Expiration) throw new HttpError(502, 'Face verification failed. Try again');
+    return { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, sessionToken: c.SessionToken, expiration: c.Expiration.toISOString() };
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    fail(err, 'GetFederationToken');
+  }
+}
+
+export type LivenessResult = { status: string; confidence: number; image: Buffer | null };
+
+/** What AWS decided about a finished session: the status, a 0-100 confidence that a real person was in front of the camera, and the best frame. */
+export async function getLivenessResult(sessionId: string): Promise<LivenessResult> {
+  try {
+    const out = await rekognition().send(new GetFaceLivenessSessionResultsCommand({ SessionId: sessionId }));
+    const bytes = out.ReferenceImage?.Bytes;
+    return { status: out.Status ?? 'FAILED', confidence: out.Confidence ?? 0, image: bytes ? Buffer.from(bytes) : null };
+  } catch (err) {
+    if ((err as { name?: string }).name === 'SessionNotFoundException') return { status: 'EXPIRED', confidence: 0, image: null };
+    fail(err, 'GetFaceLivenessSessionResults');
   }
 }

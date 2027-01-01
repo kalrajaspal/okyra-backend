@@ -15,13 +15,18 @@ usersRouter.use(requireAuth);
 
 type UserWithRole = HydratedDocument<UserDoc>;
 
-/** JSON for the apps: role as an id plus its name. */
-async function present(users: UserWithRole[]) {
+/**
+ * JSON for the apps: role as an id plus its name.
+ * Document images are large, so they are left out unless `withImages` is set (only the single-user read asks for them).
+ */
+async function present(users: UserWithRole[], withImages = false) {
   const roles = await Role.find({ _id: { $in: users.map((u) => u.role) } }).select('name isSystem');
   const byId = new Map(roles.map((r) => [r.id, r]));
   return users.map((u) => {
     const role = byId.get(String(u.role));
-    return { ...u.toJSON(), role: String(u.role), roleName: role?.name ?? '', isAdmin: role?.isSystem === true };
+    const json = u.toJSON() as Record<string, unknown> & { documents?: { type: string; number: string; front?: string; back?: string }[] };
+    const documents = (json.documents ?? []).map((d) => (withImages ? d : { type: d.type, number: d.number }));
+    return { ...json, documents, role: String(u.role), roleName: role?.name ?? '', isAdmin: role?.isSystem === true };
   });
 }
 
@@ -64,7 +69,7 @@ usersRouter.get('/', requirePermission('users', 'view'), async (req, res) => {
 usersRouter.get('/:id', requirePermission('users', 'view'), async (req, res) => {
   const user = await User.findById(idParams.parse(req.params).id);
   if (!user) throw new HttpError(404, 'User not found');
-  res.json((await present([user]))[0]);
+  res.json((await present([user], true))[0]);
 });
 
 // ---- The face photo registered from the mobile app: shown here, and replaced or removed by someone who can edit users. ----
